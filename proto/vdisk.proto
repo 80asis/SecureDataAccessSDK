@@ -1,0 +1,246 @@
+/*
+ * Copyright (c) 2026 Nutanix Inc. All rights reserved.
+ *
+ * Author: vaibhav.sanap@nutanix.com
+ *
+ * Standalone gRPC service definition for VDisk read and write
+ * operations. It exposes a gRPC-based data API that enables backup vendors
+ * and third-party applications to perform secure backup (read) and restore
+ * (write) operations.
+ */
+
+syntax = "proto2";
+
+// NOTE: intentionally no `package` declaration. The stargate server registers
+// the service as "/VDiskDataSvc/..." with an EMPTY proto package; declaring a
+// package would make gRPC build "/<package>.VDiskDataSvc/..." and the server
+// rejects every call with UNIMPLEMENTED.
+//
+// The java_* options below are independent of the proto package: they only
+// control where the GENERATED JAVA classes live, so existing imports of
+// com.nutanix.api.dataprotection.streaming.v1.* keep working.
+option java_multiple_files = true;
+option java_package = "com.nutanix.api.dataprotection.streaming.v1";
+option java_outer_classname = "VDiskDataServiceProto";
+
+// gRPC service for VDisk read and write operations. Each stream is
+// bound to a single vdisk determined server-side from the stream's
+// auth context. Server-wide and per-stream limits apply.
+service VDiskDataSvc {
+  // Bidirectional write stream for the authorized vdisk.
+  //
+  //  - Each VDiskWriteArg must set 'sequence_number'; the matching
+  //    VDiskWriteRet echoes it. Responses are delivered UNORDERED;
+  //    the client MUST correlate by sequence_number and not by
+  //    arrival order.
+  //  - VDiskWriteRet.error_code is an AGGREGATE over every range in
+  //    the request: success iff all ranges were persisted; any
+  //    other value surfaces the first range failure.
+  //  - Per-request failures (including those from per-stream
+  //    back-pressure) leave the stream open; the client may retry
+  //    the same sequence_number with exponential back-off.
+  //  - A VDiskWriteArg missing 'sequence_number' cancels the stream.
+  //  - At most one active write stream is allowed per vdisk.
+  //    Duplicates are rejected, followed by a transport cancel.
+  //  - New connections beyond the server-wide write-stream limit
+  //    are rejected with a transport cancel.
+  //  - The client signals end-of-writes by half-closing; the server
+  //    closes the stream after outstanding responses drain.
+  rpc VDiskStreamWrite(stream VDiskWriteArg) returns (stream VDiskWriteRet);
+
+  // One-shot bidirectional read stream for the authorized vdisk.
+  //
+  //  - Exactly one VDiskReadArg is accepted per stream; a second is
+  //    rejected. Open separate streams to parallelize reads.
+  //  - The requested byte range is split server-side into fixed-
+  //    size chunks (size is server-configured and not client-
+  //    tunable). Each chunk is delivered as one VDiskReadRet whose
+  //    range_vec identifies the chunk's absolute offset and length
+  //    within the vdisk.
+  //  - Chunks are delivered UNORDERED; the client MUST reconstruct
+  //    the image by range_vec[i].offset, not arrival order.
+  //  - A per-chunk failure reported via VDiskReadRet.error_code
+  //    does NOT terminate the stream; remaining chunks still flow.
+  //  - The final response the server emits carries has_more_data=false.
+  //  - Strict teardown contract: the client MUST call CloseSend()
+  //    immediately after Send(VDiskReadArg). Teardown behavior on the
+  //    server:
+  //      * half-close observed AND all responses drained -> server
+  //        performs a clean FinishStream(); the client sees io.EOF
+  //        after the final response.
+  //      * all responses drained but half-close NOT observed -> server
+  //        cancels the stream (gRPC surfaces a CANCELLED status to the
+  //        client). Clients that skip CloseSend() must therefore treat
+  //        a CANCELLED result after has_more_data=false as a contract
+  //        violation, not a server-side failure.
+  //    This contract mirrors the bidi-handler constraint that the
+  //    server cannot FinishStream() until the client has half-closed.
+  //  - New connections beyond the server-wide read-stream limit
+  //    are rejected with a transport cancel.
+  rpc VDiskStreamRead(stream VDiskReadArg) returns (stream VDiskReadRet);
+}
+
+// A disk recovery point.
+message DiskRecoveryPoint {
+  // External identifier of the disk recovery point.
+  optional string disk_recovery_point_uuid = 1;
+}
+
+// Disk identifier; clients may specify either form.
+message DiskIdentifier {
+  oneof identifier {
+    DiskRecoveryPoint disk_recovery_point = 1;
+
+    // External identifier of the disk.
+    string disk_ext_id = 2;
+  }
+}
+
+// Error codes returned by VDisk read/write responses.
+enum VDiskErrorCode {
+  // Success: Operation completed successfully.
+  kNoError = 0;
+
+  // Unexpected server-side failure.
+  kInternalError = 1;
+
+  // Validation failed: missing/invalid fields,
+  // negative offset or length, missing data payload, etc.
+  kInvalidArgument = 2;
+
+  // Target disk was not found.
+  kDiskNotFound = 3;
+
+  // Backend storage failed to service a read.
+  kDiskReadError = 4;
+
+  // Backend storage failed to service a write (e.g., vdisk is
+  // read-only or disk is full).
+  kDiskWriteError = 5;
+
+  // Authentication/authorization check failed.
+  kPermissionDenied = 6;
+
+  // The stream already has an in-flight request and does not support
+  // pipelining another request. Open a new stream for the concurrent
+  // request.
+  kConcurrentRequestNotSupported = 7;
+
+  // Server-side back-pressure: a per-stream or server-wide limit has been
+  // reached. Connection-level rejections are followed by a transport
+  // cancel; per-request rejections on a write stream leave the stream open
+  // and the client may retry the same sequence_number with exponential
+  // back-off.
+  kServerBusy = 8;
+
+  // Transient storage-layer error (like backend timeout). The stream
+  // remains open and the client may retry the same sequence_number with
+  // exponential back-off.
+  kRetry = 9;
+}
+
+// Represents a range of data on disk.
+message DiskDataRange {
+  // Start offset of the range in the disk.
+  optional int64 offset = 1;
+
+  // Length of the range in bytes.
+  optional int64 length = 2;
+
+  // If true, the range is all zeros and no bytes are carried in
+  // the accompanying 'data' payload for this range.
+  optional bool zero_data = 3;
+}
+
+// Request message for a read operation. At most one is accepted per stream.
+message VDiskReadArg {
+  // Currently ignored by the server; the target vdisk is
+  // determined server-side from the stream's auth context.
+  // Retained for forward compatibility.
+  optional DiskIdentifier disk_id = 1;
+
+  // Starting offset to read from the disk. Defaults to 0; must be
+  // non-negative.
+  optional int64 offset = 2;
+
+  // Number of bytes to read from the disk. If omitted or 0, a
+  // server-configured default read length is used. Must be non-negative.
+  optional int64 length = 3;
+
+  // Currently ignored by the server; the chunk size is server-
+  // configured. Retained for forward compatibility.
+  optional int64 max_chunk_size = 4;
+}
+
+// One chunk of a read response. Responses are UNORDERED; clients
+// must reconstruct the data by range_vec[i].offset.
+message VDiskReadRet {
+  // Absolute region(s) of the vdisk covered by this response. The
+  // server currently emits exactly one entry per response; the
+  // field is repeated so a future sparse-region encoding may attach
+  // additional zero_data=true entries without a wire break. Clients
+  // MUST iterate range_vec and not assume size == 1.
+  repeated DiskDataRange range_vec = 1;
+
+  // Concatenation of payload bytes for the non-zero ranges in
+  // range_vec, in order. Empty on per-chunk failure.
+  optional bytes data = 2;
+
+  // Per-chunk result. A success value means this chunk was read
+  // successfully. Any other value reports a per-chunk failure and
+  // does NOT terminate the stream; further chunks may still follow.
+  optional VDiskErrorCode error_code = 3 [default = kNoError];
+
+  // Human-readable error description; empty on success.
+  optional string error_message = 4;
+
+  // False on the LAST response the server emits for this stream;
+  // immediately afterwards the server closes/cancels the stream.
+  // True on every earlier response.
+  optional bool has_more_data = 5;
+}
+
+// Request message for a write operation.
+message VDiskWriteArg {
+  // Currently ignored by the server; the target vdisk is
+  // determined server-side from the stream's auth context.
+  // Retained for forward compatibility.
+  optional DiskIdentifier disk_id = 1;
+
+  // Ranges to write. Must be non-empty; otherwise the request
+  // fails validation.
+  repeated DiskDataRange range_vec = 2;
+
+  // Concatenation of payload bytes for the non-zero ranges in
+  // range_vec, in order. Required whenever any range has
+  // zero_data=false.
+  optional bytes data = 3;
+
+  // Client-assigned identifier. Required; copied verbatim into the
+  // matching VDiskWriteRet so the client can correlate unordered
+  // responses. A VDiskWriteArg missing this field cancels the
+  // stream.
+  optional int64 sequence_number = 4;
+
+  // Currently ignored by the server; the chunk size is server-
+  // configured. Retained for forward compatibility.
+  optional int64 max_chunk_size = 5;
+}
+
+// Response message for a single VDiskWriteArg, correlated by sequence_number.
+// Responses are UNORDERED.
+message VDiskWriteRet {
+  // Aggregate result for the matching VDiskWriteArg. Success iff
+  // every range was persisted; any other value reports that at
+  // least one range failed (the first observed error is surfaced).
+  // Per-request failures do NOT terminate the stream; transient
+  // failures (such as back-pressure) allow the client to retry the
+  // same sequence_number after back-off.
+  optional VDiskErrorCode error_code = 1 [default = kNoError];
+
+  // Human-readable error description; empty on success.
+  optional string error_message = 2;
+
+  // Copy of VDiskWriteArg.sequence_number this response refers to.
+  optional int64 sequence_number = 3;
+}
