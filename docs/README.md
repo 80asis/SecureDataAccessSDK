@@ -22,7 +22,8 @@ mvn clean compile
 - Public low-level API (still transport-agnostic in naming):
   - `VDiskClient`
   - `VDiskClientConfig`
-  - `ReadRequest`, `WriteRequest`, `ReadChunk`, `WriteResult`
+  - `ReadRequest`, `ReadChunk`, `ReadChunkHandler`
+  - `WriteRequest`, `WriteResult`
 - Internal transport implementation:
   - `GrpcVDiskClient`
 
@@ -35,10 +36,10 @@ flowchart TD
     C -->|"3. transport read"| D[GrpcVDiskClient.read]
     D -->|"4. send RPC"| E[gRPC channel + stubs]
     E -->|"5. read request"| F[Stargate GRPC Server]
-    F -->|"6. read response"| E
-    E -->|"7. map proto result"| D
-    D -->|"8. return SDK model"| C
-    C -->|"9. callback + aggregate"| B
+    F -->|"6. streamed read chunks"| E
+    E -->|"7. map proto chunk"| D
+    D -->|"8. invoke ReadChunkHandler"| C
+    C -->|"9. callback progress"| B
     B -->|"10. return total bytes"| A
 ```
 
@@ -63,16 +64,18 @@ flowchart TD
 ### Simple path
 
 - `Client.read(offset, length, tuning, callback)`
-  - delegates to `VDiskClient.read(ReadRequest)`
-  - receives chunk list
+  - delegates to `VDiskClient.read(ReadRequest, ReadChunkHandler)`
+  - receives each `ReadChunk` through the handler as it arrives
   - returns aggregated byte count
 - `Client.write(offset, data, tuning, callback)`
   - delegates to `VDiskClient.write(WriteRequest)`
   - returns `boolean` success
 
-`read(...)` currently processes chunks in a single-threaded callback loop after
-the read stream is collected by the core client. `write(...)` uses a
-producer/consumer ring-buffer stage for chunk slicing and paced writes.
+`read(...)` processes chunks in a single-threaded callback loop while the gRPC
+stream is active; it does not collect the full response in memory. Application
+code handles each read payload in `TransferCallback.onReadChunk(...)`.
+`write(...)` uses a producer/consumer ring-buffer stage for chunk slicing and
+paced writes.
 
 ## Buffering model
 
@@ -88,8 +91,11 @@ The SDK uses `ArrayBlockingQueue` as the ring-buffer primitive for write path.
   - marks end-of-stream
   - allows graceful shutdown of write consumer worker
 
-Read path currently does not use a facade-side ring buffer; it iterates
-returned chunks in a single thread and invokes callbacks inline.
+Read path currently does not use a facade-side ring buffer; it streams chunks in
+a single thread and invokes callbacks inline. Memory usage is bounded to the gRPC
+inbound message plus the current chunk being passed to application code. For
+`zeroData=true` chunks, the callback receives an empty payload and must use the
+chunk length to reconstruct the zero range.
 
 ```mermaid
 flowchart LR
@@ -110,11 +116,12 @@ sequenceDiagram
     participant Server
 
     App->>Facade: read(offset, length, tuning, cb)
-    Facade->>Core: read(ReadRequest)
+    Facade->>Core: read(ReadRequest, ReadChunkHandler)
     Core->>Server: gRPC read stream
-    Server-->>Core: list of chunks
-    Core-->>Facade: List<ReadChunk>
-    loop for each chunk
+    loop for each streamed chunk
+        Server-->>Core: VDiskReadRet
+        Core->>Core: map to ReadChunk
+        Core->>Facade: ReadChunkHandler.onReadChunk(...)
         Facade->>Facade: update processed bytes
         Facade->>App: callback onChunkProcessed(...)
     end
@@ -158,8 +165,8 @@ sequenceDiagram
 - `ringBufferCapacity`: queue depth (number of units buffered)
 - `chunkSizeBytes`: unit size for write slicing
 
-Note: in current implementation, read is single-threaded at facade layer and
-these knobs primarily affect write path.
+Note: in current implementation, read is streamed and single-threaded at facade
+layer; these knobs primarily affect write path.
 
 Presets:
 
@@ -184,6 +191,7 @@ Use `SecureDataAccess.TransferCallback` for:
 Available callback events:
 
 - `onTransferStart`
+- `onReadChunk`
 - `onChunkProcessed`
 - `onTransferComplete`
 - `onTransferError`

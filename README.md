@@ -80,6 +80,19 @@ SecureDataAccess.TransferCallback callback = new SecureDataAccess.TransferCallba
     }
 
     @Override
+    public void onReadChunk(
+            long offset,
+            long length,
+            byte[] data,
+            boolean zeroData,
+            long processedBytes,
+            long totalBytes
+    ) {
+        // This is where app code handles read data. If zeroData is true,
+        // treat this range as zeros using length; data is intentionally empty.
+    }
+
+    @Override
     public void onTransferComplete(SecureDataAccess.Operation operation, long totalBytes, long elapsedMillis) {
         System.out.println(operation + " complete bytes=" + totalBytes + " elapsedMs=" + elapsedMillis);
     }
@@ -95,8 +108,11 @@ SecureDataAccess.TransferCallback callback = new SecureDataAccess.TransferCallba
 
 Buffered mode supports callback-driven chunk progress for both read and write.
 
-- `read` currently processes chunks in a single-threaded callback loop.
+- `read` streams chunks from the gRPC response into the callback as they arrive.
 - `write` uses producer/consumer processing with an internal ring buffer.
+
+For read chunks, application code handles the payload in `onReadChunk(...)`.
+The SDK does not persist or aggregate read data after the callback returns.
 
 Use buffered mode when you want:
 
@@ -130,8 +146,8 @@ System.out.println("Buffered write success: " + writeOk);
 Important behavior note:
 
 - In current implementation, these knobs primarily affect `write`.
-- `read` accepts tuning for API consistency, but processes read chunks
-  in a single-threaded callback loop.
+- `read` accepts tuning for API consistency, but streams read chunks in a
+  single-threaded callback loop without collecting the full response in memory.
 
 You can use presets:
 

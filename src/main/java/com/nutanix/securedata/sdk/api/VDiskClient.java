@@ -1,9 +1,7 @@
 package com.nutanix.securedata.sdk.api;
 
-import java.util.List;
-
 public interface VDiskClient extends AutoCloseable {
-    List<ReadChunk> read(ReadRequest request);
+    void read(ReadRequest request, ReadChunkHandler handler);
 
     WriteResult write(WriteRequest request);
 

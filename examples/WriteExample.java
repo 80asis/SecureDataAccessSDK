@@ -3,14 +3,33 @@ package com.nutanix.securedata.sdk.examples;
 import com.nutanix.securedata.sdk.SecureDataAccess;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * Minimal write example for the Secure Data Java SDK.
+ *
+ * <p>The facade splits the payload into write slices according to
+ * {@link SecureDataAccess.BufferTuning}, sends those slices through the SDK, and
+ * reports progress through {@link SecureDataAccess.TransferCallback}.
+ */
 public final class WriteExample {
     private WriteExample() {
     }
 
+    /**
+     * Runs a write using system properties for connection, disk, offset, and tuning values.
+     *
+     * <p>Common properties:
+     * {@code -Dvdisk.host}, {@code -Dvdisk.port}, {@code -Dvdisk.caCert},
+     * {@code -Dvdisk.serverName}, {@code -Dvdisk.diskExtId},
+     * {@code -Dvdisk.offset}, and {@code -Dvdisk.buffer.chunkBytes}.
+     */
     public static void main(String[] args) {
+        // Example payload; production callers should pass the bytes they want restored.
         byte[] payload = "hello from java sdk".getBytes(StandardCharsets.UTF_8);
+
         // Use a safe, non-zero offset; offset 0 holds the partition table.
         long offset = Long.getLong("vdisk.offset", 1L << 30);
+
+        // Connection settings default to the local SSH tunnel used during development.
         String host = System.getProperty("vdisk.host", "127.0.0.1");
         int port = Integer.getInteger("vdisk.port", 14231);
         String caCert = System.getProperty("vdisk.caCert", SecureDataAccess.defaultCaCertPath());
@@ -25,6 +44,7 @@ public final class WriteExample {
         int chunkSizeBytes = Integer.getInteger("vdisk.buffer.chunkBytes", 1 << 20);
         SecureDataAccess.BufferTuning tuning = new SecureDataAccess.BufferTuning(ringCapacity, chunkSizeBytes);
 
+        // TransferCallback is optional, but useful for progress logs and telemetry.
         SecureDataAccess.TransferCallback callback = new SecureDataAccess.TransferCallback() {
             @Override
             public void onTransferStart(SecureDataAccess.Operation operation, long totalBytes) {

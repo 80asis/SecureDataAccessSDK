@@ -10,6 +10,7 @@ import com.nutanix.api.dataprotection.streaming.v1.VDiskReadRet;
 import com.nutanix.api.dataprotection.streaming.v1.VDiskWriteArg;
 import com.nutanix.api.dataprotection.streaming.v1.VDiskWriteRet;
 import com.nutanix.securedata.sdk.api.ReadChunk;
+import com.nutanix.securedata.sdk.api.ReadChunkHandler;
 import com.nutanix.securedata.sdk.api.ReadRequest;
 import com.nutanix.securedata.sdk.api.VDiskClient;
 import com.nutanix.securedata.sdk.api.VDiskClientConfig;
@@ -26,9 +27,7 @@ import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
 import io.grpc.stub.StreamObserver;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -119,41 +118,44 @@ public final class GrpcVDiskClient implements VDiskClient {
     }
 
     /**
-     * Synchronous SDK read entrypoint.
+     * Synchronous SDK streaming read entrypoint.
      *
-     * <p>Internally the transport is async; this method blocks by joining the async future
-     * and unwraps completion exceptions for simpler caller error handling.
+     * <p>The supplied handler is invoked as each chunk arrives from the gRPC stream.
      */
     @Override
-    public List<ReadChunk> read(ReadRequest request) {
+    public void read(ReadRequest request, ReadChunkHandler handler) {
+        Objects.requireNonNull(handler, "handler is required");
         try {
-            return readAsync(request).join();
+            readAsync(request, handler).join();
         } catch (CompletionException e) {
             throw unwrapCompletionException("read", e);
         }
     }
 
     /**
-     * Starts an asynchronous one-request read stream and aggregates all returned chunks.
+     * Starts an asynchronous one-request read stream and forwards chunks as they arrive.
      *
-     * <p>The server may send chunks unordered; chunks are sorted by offset before completion.
-     * The returned future completes when the stream closes or fails.
+     * <p>The server may send chunks unordered; streaming callers must use chunk offsets to
+     * reconstruct ordered data when order matters.
      */
-    private CompletableFuture<List<ReadChunk>> readAsync(ReadRequest request) {
-        CompletableFuture<List<ReadChunk>> future = new CompletableFuture<>();
-        List<ReadChunk> chunks = new ArrayList<>();
+    private CompletableFuture<Void> readAsync(ReadRequest request, ReadChunkHandler handler) {
+        CompletableFuture<Void> future = new CompletableFuture<>();
 
         StreamObserver<VDiskReadRet> responseObserver = new StreamObserver<>() {
             @Override
             public void onNext(VDiskReadRet value) {
+                if (future.isDone()) {
+                    return;
+                }
                 if (value.getErrorCode() != VDiskErrorCode.kNoError) {
                     future.completeExceptionally(new RuntimeException("Read chunk failed: " + value.getErrorMessage()));
                     return;
                 }
 
-                for (DiskDataRange range : value.getRangeVecList()) {
-                    byte[] data = range.getZeroData() ? new byte[0] : value.getData().toByteArray();
-                    chunks.add(new ReadChunk(range.getOffset(), data, range.getZeroData()));
+                try {
+                    emitReadChunks(value, handler);
+                } catch (Throwable t) {
+                    future.completeExceptionally(t);
                 }
             }
 
@@ -164,8 +166,7 @@ public final class GrpcVDiskClient implements VDiskClient {
 
             @Override
             public void onCompleted() {
-                chunks.sort(Comparator.comparingLong(ReadChunk::offset));
-                future.complete(chunks);
+                future.complete(null);
             }
         };
 
@@ -183,6 +184,35 @@ public final class GrpcVDiskClient implements VDiskClient {
         requestObserver.onCompleted();
 
         return future;
+    }
+
+    private static void emitReadChunks(VDiskReadRet value, ReadChunkHandler handler) {
+        ByteString payload = value.getData();
+        int payloadOffset = 0;
+
+        for (DiskDataRange range : value.getRangeVecList()) {
+            byte[] data;
+            if (range.getZeroData()) {
+                data = new byte[0];
+            } else {
+                int rangeLength = toPayloadLength(range);
+                int payloadEnd = payloadOffset + rangeLength;
+                if (payloadEnd > payload.size()) {
+                    throw new IllegalStateException("Read response data shorter than range length");
+                }
+                data = payload.substring(payloadOffset, payloadEnd).toByteArray();
+                payloadOffset = payloadEnd;
+            }
+            handler.onReadChunk(new ReadChunk(range.getOffset(), range.getLength(), data, range.getZeroData()));
+        }
+    }
+
+    private static int toPayloadLength(DiskDataRange range) {
+        long length = range.getLength();
+        if (length < 0 || length > Integer.MAX_VALUE) {
+            throw new IllegalStateException("Invalid read range length: " + length);
+        }
+        return (int) length;
     }
 
     /**

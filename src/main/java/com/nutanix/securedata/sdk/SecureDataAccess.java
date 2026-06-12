@@ -1,6 +1,5 @@
 package com.nutanix.securedata.sdk;
 
-import com.nutanix.securedata.sdk.api.ReadChunk;
 import com.nutanix.securedata.sdk.api.DiskIdentifier;
 import com.nutanix.securedata.sdk.api.ReadRequest;
 import com.nutanix.securedata.sdk.api.VDiskClient;
@@ -13,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
@@ -23,7 +21,6 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Thin facade intended for SDK consumers who should not need to know that
@@ -50,6 +47,16 @@ public final class SecureDataAccess {
                 Operation operation,
                 long offset,
                 int chunkBytes,
+                long processedBytes,
+                long totalBytes
+        ) {
+        }
+
+        default void onReadChunk(
+                long offset,
+                long length,
+                byte[] data,
+                boolean zeroData,
                 long processedBytes,
                 long totalBytes
         ) {
@@ -147,24 +154,31 @@ public final class SecureDataAccess {
                 long startedAtNanos = System.nanoTime();
                 effectiveCallback.onTransferStart(Operation.READ, length);
 
-                // Read currently returns all chunks; process them inline in caller thread.
-                List<ReadChunk> chunks = delegate.read(new ReadRequest(offset, length, diskIdentifier));
-                long processedBytes = 0L;
-                for (ReadChunk chunk : chunks) {
-                    int chunkBytes = chunk.data().length;
-                    processedBytes += chunkBytes;
+                AtomicLong processedBytes = new AtomicLong(0L);
+                delegate.read(new ReadRequest(offset, length, diskIdentifier), chunk -> {
+                    int chunkBytes = toCallbackChunkBytes(chunk.length());
+                    long total = processedBytes.addAndGet(chunkBytes);
+                    effectiveCallback.onReadChunk(
+                            chunk.offset(),
+                            chunk.length(),
+                            chunk.data(),
+                            chunk.zeroData(),
+                            total,
+                            length
+                    );
                     effectiveCallback.onChunkProcessed(
                             Operation.READ,
                             chunk.offset(),
                             chunkBytes,
-                            processedBytes,
+                            total,
                             length
                     );
-                }
+                });
 
                 long elapsedMillis = Duration.ofNanos(System.nanoTime() - startedAtNanos).toMillis();
-                effectiveCallback.onTransferComplete(Operation.READ, processedBytes, elapsedMillis);
-                return processedBytes;
+                long totalBytes = processedBytes.get();
+                effectiveCallback.onTransferComplete(Operation.READ, totalBytes, elapsedMillis);
+                return totalBytes;
             } catch (Throwable t) {
                 effectiveCallback.onTransferError(Operation.READ, t);
                 if (t instanceof RuntimeException runtimeException) {
@@ -279,6 +293,13 @@ public final class SecureDataAccess {
                 }
                 throw new RuntimeException("transfer failed", cause);
             }
+        }
+
+        private static int toCallbackChunkBytes(long chunkLength) {
+            if (chunkLength < 0 || chunkLength > Integer.MAX_VALUE) {
+                throw new IllegalStateException("Invalid callback chunk length: " + chunkLength);
+            }
+            return (int) chunkLength;
         }
 
         private static DiskIdentifier buildDiskIdentifier(String diskExtId, String diskRecoveryPointUuid) {
