@@ -115,7 +115,20 @@ public final class SecureDataAccess {
                 String token,
                 long timeoutSeconds
         ) {
-            this(host, port, useTls, caCertPath, serverName, token, null, null, timeoutSeconds);
+            this(host, port, useTls, false, caCertPath, serverName, token, null, null, timeoutSeconds);
+        }
+
+        public Client(
+                String host,
+                int port,
+                boolean useTls,
+                boolean skipVerifyTls,
+                String caCertPath,
+                String serverName,
+                String token,
+                long timeoutSeconds
+        ) {
+            this(host, port, useTls, skipVerifyTls, caCertPath, serverName, token, null, null, timeoutSeconds);
         }
 
         public Client(
@@ -129,10 +142,26 @@ public final class SecureDataAccess {
                 String diskRecoveryPointUuid,
                 long timeoutSeconds
         ) {
+            this(host, port, useTls, false, caCertPath, serverName, token, diskExtId, diskRecoveryPointUuid, timeoutSeconds);
+        }
+
+        public Client(
+                String host,
+                int port,
+                boolean useTls,
+                boolean skipVerifyTls,
+                String caCertPath,
+                String serverName,
+                String token,
+                String diskExtId,
+                String diskRecoveryPointUuid,
+                long timeoutSeconds
+        ) {
             VDiskClientConfig config = VDiskClientConfig.builder()
                     .host(host)
                     .port(port)
                     .useTls(useTls)
+                    .skipVerifyTls(skipVerifyTls)
                     .caCertPath(caCertPath)
                     .serverNameOverride(serverName)
                     .authToken(token)

@@ -24,6 +24,7 @@ import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
+import io.grpc.netty.shaded.io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.grpc.stub.StreamObserver;
 
 import java.io.File;
@@ -74,7 +75,9 @@ public final class GrpcVDiskClient implements VDiskClient {
 
         try {
             SslContextBuilder sslBuilder = GrpcSslContexts.forClient();
-            if (config.caCertPath() != null) {
+            if (config.skipVerifyTls()) {
+                sslBuilder.trustManager(InsecureTrustManagerFactory.INSTANCE);
+            } else if (config.caCertPath() != null) {
                 sslBuilder.trustManager(new File(config.caCertPath()));
             }
             if (config.clientCertPath() != null) {

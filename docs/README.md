@@ -27,6 +27,12 @@ mvn clean compile
 - Internal transport implementation:
   - `GrpcVDiskClient`
 
+## Auth and disk scope
+
+- `vdisk.token` is the authentication token.
+- The token also encodes/defines which disk the caller is authorized to read/write.
+- Disk selection is derived server-side from token/auth context.
+
 ## End-to-end read workflow
 
 ```mermaid
@@ -213,6 +219,7 @@ Use for direct mode:
 - port: `14231`
 - CA: `ca.pem` (or `../ca.pem` from `JavaSDK/`)
 - server name override: cert SAN (for hostname verification)
+- optional debug only: `-Dvdisk.skipVerify=true` to bypass cert validation
 
 If direct access is unavailable in your environment, use SSH tunnel:
 
@@ -227,9 +234,10 @@ Read example:
 ```bash
 mvn exec:java -Dexec.mainClass=com.nutanix.securedata.sdk.examples.ReadExample \
   -Dvdisk.host=127.0.0.1 -Dvdisk.port=14231 \
+  -Dvdisk.token=NO_TOKEN \
+  -Dvdisk.skipVerify=false \
   -Dvdisk.caCert=../ca.pem \
   -Dvdisk.serverName=000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote \
-  -Dvdisk.diskExtId=137630 \
   -Dvdisk.offset=0 -Dvdisk.length=1048576 \
   -Dvdisk.buffer.capacity=16 -Dvdisk.buffer.chunkBytes=1048576
 ```
@@ -239,14 +247,10 @@ Write example:
 ```bash
 mvn exec:java -Dexec.mainClass=com.nutanix.securedata.sdk.examples.WriteExample \
   -Dvdisk.host=127.0.0.1 -Dvdisk.port=14231 \
+  -Dvdisk.token=NO_TOKEN \
+  -Dvdisk.skipVerify=false \
   -Dvdisk.caCert=../ca.pem \
   -Dvdisk.serverName=000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote \
-  -Dvdisk.diskExtId=137630 \
   -Dvdisk.offset=1073741824 \
   -Dvdisk.buffer.capacity=16 -Dvdisk.buffer.chunkBytes=1048576
 ```
-
-Use exactly one disk identifier flag:
-
-- `-Dvdisk.diskExtId=<disk-ext-id>` or
-- `-Dvdisk.diskRecoveryPointUuid=<drp-uuid>`

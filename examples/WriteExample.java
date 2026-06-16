@@ -15,11 +15,10 @@ public final class WriteExample {
     }
 
     /**
-     * Runs a write using system properties for connection, disk, offset, and tuning values.
+     * Runs a write using system properties for connection, offset, and tuning values.
      *
      * <p>Common properties:
-     * {@code -Dvdisk.host}, {@code -Dvdisk.port}, {@code -Dvdisk.caCert},
-     * {@code -Dvdisk.serverName}, {@code -Dvdisk.diskExtId},
+     * {@code -Dvdisk.host}, {@code -Dvdisk.port}, {@code -Dvdisk.token},
      * {@code -Dvdisk.offset}, and {@code -Dvdisk.buffer.chunkBytes}.
      */
     public static void main(String[] args) {
@@ -32,13 +31,8 @@ public final class WriteExample {
         // Connection settings default to the local SSH tunnel used during development.
         String host = System.getProperty("vdisk.host", "127.0.0.1");
         int port = Integer.getInteger("vdisk.port", 14231);
-        String caCert = System.getProperty("vdisk.caCert", SecureDataAccess.defaultCaCertPath());
-        String serverName = System.getProperty(
-                "vdisk.serverName",
-                "000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote");
+        boolean useTls = Boolean.parseBoolean(System.getProperty("vdisk.tls", "true"));
         String token = System.getProperty("vdisk.token", "NO_TOKEN");
-        String diskExtId = System.getProperty("vdisk.diskExtId");
-        String diskRecoveryPointUuid = System.getProperty("vdisk.diskRecoveryPointUuid");
         long timeoutSeconds = Long.getLong("vdisk.timeoutSeconds", 120L);
         int ringCapacity = Integer.getInteger("vdisk.buffer.capacity", 16);
         int chunkSizeBytes = Integer.getInteger("vdisk.buffer.chunkBytes", 1 << 20);
@@ -80,20 +74,19 @@ public final class WriteExample {
                      new SecureDataAccess.Client(
                              host,
                              port,
-                             true,
-                             caCert,
-                             serverName,
+                             useTls,
+                             null,
+                             null,
                              token,
-                             diskExtId,
-                             diskRecoveryPointUuid,
+                             null,
+                             null,
                              timeoutSeconds
                      )) {
             boolean success = client.write(offset, payload, tuning, callback);
             System.out.println("Write success: " + success);
         } catch (RuntimeException e) {
             System.err.println("Write failed: " + e.getMessage());
-            System.err.println("Hint: use the SSH tunnel endpoint (127.0.0.1:14231), "
-                    + "set -Dvdisk.serverName to cert SAN, and verify -Dvdisk.caCert path.");
+            System.err.println("Hint: verify -Dvdisk.host, -Dvdisk.port, and -Dvdisk.token values.");
             throw e;
         }
     }

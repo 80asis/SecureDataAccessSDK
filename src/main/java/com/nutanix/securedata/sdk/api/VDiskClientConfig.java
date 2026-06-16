@@ -13,6 +13,7 @@ public final class VDiskClientConfig {
     private final String clientKeyPath;
     private final String serverNameOverride;
     private final String authToken;
+    private final boolean skipVerifyTls;
 
     private VDiskClientConfig(Builder builder) {
         this.host = Objects.requireNonNull(builder.host, "host is required");
@@ -24,6 +25,7 @@ public final class VDiskClientConfig {
         this.clientKeyPath = builder.clientKeyPath;
         this.serverNameOverride = builder.serverNameOverride;
         this.authToken = builder.authToken;
+        this.skipVerifyTls = builder.skipVerifyTls;
         if ((this.clientCertPath == null) != (this.clientKeyPath == null)) {
             throw new IllegalArgumentException(
                     "clientCertPath and clientKeyPath must be provided together for mTLS");
@@ -75,6 +77,14 @@ public final class VDiskClientConfig {
         return authToken;
     }
 
+    /**
+     * Disables server certificate verification when true.
+     * Use only in development/test environments.
+     */
+    public boolean skipVerifyTls() {
+        return skipVerifyTls;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -89,6 +99,7 @@ public final class VDiskClientConfig {
         private String clientKeyPath;
         private String serverNameOverride;
         private String authToken;
+        private boolean skipVerifyTls;
 
         public Builder host(String host) {
             this.host = host;
@@ -132,6 +143,11 @@ public final class VDiskClientConfig {
 
         public Builder authToken(String authToken) {
             this.authToken = authToken;
+            return this;
+        }
+
+        public Builder skipVerifyTls(boolean skipVerifyTls) {
+            this.skipVerifyTls = skipVerifyTls;
             return this;
         }
 

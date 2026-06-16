@@ -27,17 +27,21 @@ Supported styles:
 String host = "10.96.84.198"; // CVM IP or DNS reachable from your client
 int port = 14231;
 boolean useTls = true;
-String caCert = SecureDataAccess.defaultCaCertPath();
-String serverName = "000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote";
 String token = "NO_TOKEN";
 long timeoutSeconds = 120L;
 
 try (SecureDataAccess.Client client = new SecureDataAccess.Client(
-        host, port, useTls, caCert, serverName, token, timeoutSeconds
+        host, port, useTls, null, null, token, timeoutSeconds
 )) {
     // use client here
 }
 ```
+
+Token note:
+
+- `token` is the authentication token and also carries disk access scope.
+- The server derives which disk can be read/written from this token context.
+- If you need access to a different disk, use a token scoped for that disk.
 
 ## 2) Normal Read / Write (simplest path)
 
@@ -204,9 +208,7 @@ Read:
 ```bash
 mvn exec:java -Dexec.mainClass=com.nutanix.securedata.sdk.examples.ReadExample \
   -Dvdisk.host=10.96.84.198 -Dvdisk.port=14231 \
-  -Dvdisk.caCert=../ca.pem \
-  -Dvdisk.serverName=000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote \
-  -Dvdisk.diskExtId=137630 \
+  -Dvdisk.token=NO_TOKEN \
   -Dvdisk.offset=0 -Dvdisk.length=1048576 \
   -Dvdisk.buffer.capacity=16 -Dvdisk.buffer.chunkBytes=1048576
 ```
@@ -216,14 +218,7 @@ Write:
 ```bash
 mvn exec:java -Dexec.mainClass=com.nutanix.securedata.sdk.examples.WriteExample \
   -Dvdisk.host=10.96.84.198 -Dvdisk.port=14231 \
-  -Dvdisk.caCert=../ca.pem \
-  -Dvdisk.serverName=000652f1-bae0-5646-5fbf-ac1f6b3f914f.tcpproxy.envoy.remote \
-  -Dvdisk.diskExtId=137630 \
+  -Dvdisk.token=NO_TOKEN \
   -Dvdisk.offset=1073741824 \
   -Dvdisk.buffer.capacity=16 -Dvdisk.buffer.chunkBytes=1048576
 ```
-
-Use exactly one disk identifier flag:
-
-- `-Dvdisk.diskExtId=<disk-ext-id>` or
-- `-Dvdisk.diskRecoveryPointUuid=<drp-uuid>`
